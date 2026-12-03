@@ -18,6 +18,7 @@
 #include <vector>
 #include <initializer_list>
 #include <algorithm>
+#include <functional>
 #include <unistd.h>
 #include "KeyMap.hpp"
 #include "../../shared/UpdateVerify.hpp"
@@ -175,6 +176,7 @@ struct LinuxApp {
     std::string availableUpdateGithubPath;
     std::string availableUpdateMirrorPath;
     bool isUpdating = false;
+    GtkWidget* updateDialog = nullptr; // update prompt / result dialog (non-modal; nullptr when closed)
     bool isCheckingUpdates = false;
     bool pendingManualUpdateCheck = false;
 
@@ -851,6 +853,32 @@ static std::string fetchUrlBody(const char* url) {
 
 static void startInAppUpdate();
 
+using UpdateDialogHandler = std::function<void(gint response)>;
+
+/// Shows an update prompt or result dialog without blocking. gtk_dialog_run() on a modal dialog
+/// grabbed input away from the cat and the tray icon, so the menu (and "Quit KuroCat") could not be
+/// opened. Its nested main loop also meant gtk_main_quit() from the menu or SIGTERM did nothing
+/// until the dialog was answered. Only one update dialog is shown at a time; a newer one replaces
+/// it, as on Windows and macOS.
+static void presentUpdateDialog(GtkWidget* dlg, UpdateDialogHandler onResponse = {}) {
+    if (g_app) {
+        if (g_app->updateDialog) gtk_widget_destroy(g_app->updateDialog);
+        g_app->updateDialog = dlg;
+    }
+    g_signal_connect(dlg, "destroy", G_CALLBACK(+[](GtkWidget* w, gpointer) {
+        if (g_app && g_app->updateDialog == w) g_app->updateDialog = nullptr;
+    }), nullptr);
+    g_signal_connect_data(dlg, "response", G_CALLBACK(+[](GtkDialog* d, gint resp, gpointer data) {
+        // Copy first: destroying the dialog frees the handler stored with this signal.
+        UpdateDialogHandler handler = *static_cast<UpdateDialogHandler*>(data);
+        gtk_widget_destroy(GTK_WIDGET(d));
+        if (handler) handler(resp);
+    }), new UpdateDialogHandler(std::move(onResponse)),
+        +[](gpointer data, GClosure*) { delete static_cast<UpdateDialogHandler*>(data); }, GConnectFlags(0));
+    gtk_widget_show_all(dlg);
+    gtk_window_present(GTK_WINDOW(dlg));
+}
+
 static void startAsyncUpdateCheck(bool manual, int delayMs = 0) {
     if (g_app) {
         if (g_app->isCheckingUpdates) {
@@ -950,25 +978,26 @@ static void startAsyncUpdateCheck(bool manual, int delayMs = 0) {
                                    "\n\nСейчас не удаётся проверить обновление через GitHub, поэтому автоматическая установка недоступна. «Обновить сейчас» откроет страницу загрузки.");
                 }
                 GtkWidget* dlg = gtk_message_dialog_new(
-                    nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
+                    nullptr, GtkDialogFlags(0), GTK_MESSAGE_INFO, GTK_BUTTONS_NONE,
                     T("发现 KuroCat 新版本 %s", "New KuroCat %s Available", "Доступна новая версия KuroCat %s"), r->latestTag.c_str());
                 gtk_message_dialog_format_secondary_text(
                     GTK_MESSAGE_DIALOG(dlg), "%s", secondary.c_str());
                 gtk_dialog_add_button(GTK_DIALOG(dlg), T("立即更新", "Update Now", "Обновить сейчас"), GTK_RESPONSE_YES);
                 gtk_dialog_add_button(GTK_DIALOG(dlg), T("暂不更新", "Later", "Не сейчас"), GTK_RESPONSE_NO);
-                int resp = gtk_dialog_run(GTK_DIALOG(dlg));
-                gtk_widget_destroy(dlg);
-                if (resp == GTK_RESPONSE_YES) {
-                    g_app->settings.suppressAutoUpdatePrompt = false;
-                    g_app->settings.save();
-                    startInAppUpdate();
-                } else if (resp == GTK_RESPONSE_NO) {
-                    g_app->settings.suppressAutoUpdatePrompt = true;
-                    g_app->settings.save();
-                }
+                presentUpdateDialog(dlg, [](gint resp) {
+                    if (!g_app) return;
+                    if (resp == GTK_RESPONSE_YES) {
+                        g_app->settings.suppressAutoUpdatePrompt = false;
+                        g_app->settings.save();
+                        startInAppUpdate();
+                    } else if (resp == GTK_RESPONSE_NO) {
+                        g_app->settings.suppressAutoUpdatePrompt = true;
+                        g_app->settings.save();
+                    }
+                });
             } else if (isManual) {
                 GtkWidget* dlg = gtk_message_dialog_new(
-                    nullptr, GTK_DIALOG_MODAL,
+                    nullptr, GtkDialogFlags(0),
                     r->ok ? GTK_MESSAGE_INFO : GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
                     "%s",
                     r->ok
@@ -980,8 +1009,7 @@ static void startAsyncUpdateCheck(bool manual, int delayMs = 0) {
                     r->ok
                         ? T("当前版本已是最新版本。", "Current version is already the latest version.", "Это последняя версия.")
                         : T("无法连接到更新服务器，请稍后重试或检查网络连接。", "Could not reach the update server. Please check your network connection and try again later.", "Не удалось связаться с сервером обновлений. Проверьте подключение к сети и попробуйте позже."));
-                gtk_dialog_run(GTK_DIALOG(dlg));
-                gtk_widget_destroy(dlg);
+                presentUpdateDialog(dlg);
             }
             delete r;
             return G_SOURCE_REMOVE;
@@ -1116,30 +1144,28 @@ static void startInAppUpdate() {
                 } else {
                     acquireSingleInstance();
                     GtkWidget* dlg = gtk_message_dialog_new(
-                        nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
+                        nullptr, GtkDialogFlags(0), GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
                         "%s", T("重启失败", "Restart failed", "Не удалось перезапустить"));
                     gtk_message_dialog_format_secondary_text(
                         GTK_MESSAGE_DIALOG(dlg),
                         T("新版本已安装到 %s，请手动重启 KuroCat。", "The new version was installed to %s. Please restart KuroCat manually.", "Новая версия установлена в %s. Перезапустите KuroCat вручную."), p->second.c_str());
-                    gtk_dialog_run(GTK_DIALOG(dlg));
-                    gtk_widget_destroy(dlg);
+                    presentUpdateDialog(dlg);
                 }
             } else {
                 GtkWidget* dlg = gtk_message_dialog_new(
-                    nullptr, GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_YES_NO,
+                    nullptr, GtkDialogFlags(0), GTK_MESSAGE_WARNING, GTK_BUTTONS_YES_NO,
                     "%s", T("自动更新失败", "Automatic update failed", "Не удалось обновить автоматически"));
                 gtk_message_dialog_format_secondary_text(
                     GTK_MESSAGE_DIALOG(dlg), "%s",
                     T("自动下载、校验或替换安装包失败，是否打开下载页手动下载？",
                       "Something went wrong while downloading, verifying or replacing the app. Open the download page to update manually?",
                       "Не удалось скачать, проверить или заменить программу. Открыть страницу загрузки, чтобы обновить вручную?"));
-                int resp = gtk_dialog_run(GTK_DIALOG(dlg));
-                gtk_widget_destroy(dlg);
-                if (resp == GTK_RESPONSE_YES) {
+                presentUpdateDialog(dlg, [](gint resp) {
+                    if (resp != GTK_RESPONSE_YES) return;
                     std::string url = (g_app && !g_app->availableUpdateUrl.empty())
                         ? g_app->availableUpdateUrl : UPDATE_PAGE_URL;
                     openUrlInBrowser(url);
-                }
+                });
             }
             delete p;
             return G_SOURCE_REMOVE;

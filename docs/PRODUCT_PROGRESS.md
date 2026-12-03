@@ -52,6 +52,7 @@
 
 | 优先级 | 状态 | 问题描述与明确要求 | 涉及端 | 备注 |
 |---|---|---|---|---|
+| **P1** | 🟢 已修复，待发布 | **Linux 更新弹窗打开时无法退出**：更新提示原为模态 `gtk_dialog_run`，抢占小猫窗口和托盘图标的输入，右键菜单打不开；嵌套主循环也让菜单「退出」和 SIGTERM 在弹窗关闭前不生效。现改为非模态，与 macOS / Windows 一致。 | Linux | macOS（`UpdatePromptWindowController`）与 Windows（`updateWnd`）原本就是非模态 |
 | **P0** | 🟢 已纳入 v1.7.2 | **Linux/Wayland 全屏检测崩溃（#111）**：`isOtherWindowFullscreen()` 两次 `XGetWindowProperty` 调用加上 `gdk_x11_display_error_trap_push/pop` 并释放失败时的属性缓存，避免 XWayland 瞬态窗口触发 `BadWindow` SIGTRAP。 | Linux | 待原环境复测 |
 | **P1** | 🟢 已纳入 v1.7.2 | **Wayland 桌面光标冻结与 Windows 布局重键（#110 / #112）**：Linux `XQueryPointer` 无子窗口（`child == 0`）时仍采纳变化的根坐标；Windows `pollAsyncFallback` 按前台线程 `HKL` 解析主键区 VK，避免 Colemak 等自定义布局出现重复键与持键提前释放。 | Linux / Windows | 已添加键盘回归，待原环境复测 |
 | **P1** | 🟢 已纳入 v1.7.2（待实机复测） | **跨不同 DPI 外接显示器拖拽时窗口弹回原屏（#94 / #97）**：Windows 拖拽跨越不同 DPI 显示器时，`WM_DPICHANGED` 不再调用 `applyWindowScaleAndPosition` 读取尚未保存的旧 `settings.posX/posY`；仅在 `obsCaptureMode == 2`（原生边框绿幕窗口）下按当前画布位置重算外框。 | Windows | PR [#104](https://github.com/chanke17/KuroCat/pull/104) |
@@ -95,6 +96,10 @@
 ---
 
 ## 三、历史版本更新与 Bug 修复全量记录
+
+### 未发布
+
+- **Linux 更新弹窗打开时无法退出**：新版本提示、手动检查结果、自动更新失败和重启失败四个弹窗改为非模态（`presentUpdateDialog`，按 `response` 信号处理按钮），同一时间只保留一个，新的替换旧的。此前模态 `gtk_dialog_run` 抢占输入，右键小猫和托盘菜单都打不开；它的嵌套主循环还让 `gtk_main_quit()` 在弹窗关闭前不生效，`kill` 也退不出。按钮行为不变：「立即更新」仍走 SHA-256 校验后安装，「暂不更新」仍关闭自动提醒。
 
 ### `v1.7.2`（2026-12-03）
 
