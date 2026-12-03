@@ -54,6 +54,8 @@ constexpr float kPawRadius = 8.f;
 constexpr float kMaskStart = 0.0f;
 constexpr float kMaskEnd = 0.30f;
 
+constexpr float kDegToRad = 0.017453292519943295f;
+
 struct ScreenRect {
     float x = 0, y = 0, w = 0, h = 0; // top-left, y grows downward
 };
@@ -110,6 +112,47 @@ inline float clamp01(float v) {
 inline float smooth01(float v) {
     float s = clamp01(v);
     return s * s * (3.f - 2.f * s);
+}
+
+// resolve() answers in screen space, but the renderers draw the hang and the mask in the cat's own
+// frame: inside the user's rotation (scaled by the same fit factor canvasToScreen uses) and inside
+// the horizontal mirror. These helpers carry a result across, so a mirrored or rotated cat still
+// hangs off the edge it was dragged to, with its ears pointing into the screen.
+inline float rotationFit(float rotationDeg) {
+    if (std::fabs(rotationDeg) <= 0.05f) return 1.f;
+    return 1.f - std::fabs(std::sin(rotationDeg * kDegToRad)) * 0.14f;
+}
+
+inline float wrapDeg(float deg) {
+    while (deg > 180.f) deg -= 360.f;
+    while (deg <= -180.f) deg += 360.f;
+    return deg;
+}
+
+/// The hang the physics stores: the turn on top of the user's rotation that leaves the cat hanging
+/// off the edge the same way whatever that rotation is. mapLook adds it back to the rotation.
+inline float hangOnTopOfRotation(float screenHangDeg, int edge, float rotationDeg) {
+    return edge == 0 ? 0.f : wrapDeg(screenHangDeg - rotationDeg);
+}
+
+/// The screen distance to the boundary in the cat's own canvas units.
+inline float boundaryInCanvas(float screenOffset, float scale, float rotationDeg) {
+    return screenOffset / (std::max(0.05f, scale) * rotationFit(rotationDeg));
+}
+
+/// The stored hang as the renderers apply it, inside the mirror: a mirrored turn runs the other way.
+inline float catHangDeg(float hangDeg, bool flip) {
+    return flip ? -hangDeg : hangDeg;
+}
+
+/// A screen-space direction expressed in the cat's own frame (undo the rotation, then the mirror).
+inline void screenDirToCat(float x, float y, bool flip, float rotationDeg, float& outX, float& outY) {
+    const float rad = -rotationDeg * kDegToRad;
+    const float c = std::cos(rad);
+    const float s = std::sin(rad);
+    outX = x * c - y * s;
+    outY = x * s + y * c;
+    if (flip) outX = -outX;
 }
 
 inline bool containsPoint(const ScreenRect& r, float x, float y) {
@@ -316,8 +359,6 @@ inline CanvasPose poseOf(const HeadSample& s) {
     return p;
 }
 
-constexpr float kDegToRad = 0.017453292519943295f;
-
 // Everything the renderers need to show "paws on the edge, eyes peeking over it".
 struct PeekMask {
     bool active = false;
@@ -355,12 +396,14 @@ inline float maskEllipseMix(float peek, float reveal) {
     return maskPeekAmount(peek) * (1.f - clamp01(reveal) * kRevealOpen);
 }
 
-// boundaryCanvasOffset: signed canvas distance from the head centre to the screen edge
-// (positive further along +x/+y). The renderers compute it from the live window position, so
-// the mask always tracks the real edge and follows the reveal animation for free.
+// boundaryCanvasOffset: signed distance from the head centre to the screen edge along the screen
+// axis that crosses it (positive further along screen +x/+y), in the cat's canvas units
+// (boundaryInCanvas). hangDeg is the stored hang (hangOnTopOfRotation). flip and rotationDeg are
+// the user's mirror and rotation: the mask is built in the cat's own frame, the one the renderers
+// and hit tests use, so on a mirrored or rotated cat the boundary still lands on the real edge.
 // ellipseMix: 0 keeps the whole cat (no head ellipse), 1 clips to the head.
 inline PeekMask peekMask(const CanvasPose& pose, int edge, float boundaryCanvasOffset,
-                         float ellipseMix, float pawMix, float rotationDeg) {
+                         float ellipseMix, float pawMix, float hangDeg, bool flip, float rotationDeg) {
     PeekMask m;
     if (edge == 0) return m;
     m.active = true;
@@ -383,35 +426,35 @@ inline PeekMask peekMask(const CanvasPose& pose, int edge, float boundaryCanvasO
     // Never let the ellipse cut the visible band: it reaches from just above the eyes down past the
     // chin, and the boundary decides what is hidden.
     m.ry = std::max((top + bottom) * 0.5f, top);
-    m.rotationDeg = rotationDeg;
+    m.rotationDeg = catHangDeg(hangDeg, flip);
     m.useEllipse = m.rx < 419.f || m.ry < 419.f;
+
+    // The screen axis that crosses the edge and the inward normal, carried into the cat's frame.
+    const bool side = edge == kEdgeLeft || edge == kEdgeRight;
+    const float axisSX = side ? 1.f : 0.f;
+    const float axisSY = side ? 0.f : 1.f;
+    const float inSign = (edge == kEdgeLeft || edge == kEdgeTop) ? 1.f : -1.f;
+    float axisX = 0.f, axisY = 0.f;
+    screenDirToCat(axisSX, axisSY, flip, rotationDeg, axisX, axisY);
+    screenDirToCat(axisSX * inSign, axisSY * inSign, flip, rotationDeg, m.nx, m.ny);
+    m.useLine = true;
+    m.lineX = pose.anchorX + axisX * boundaryCanvasOffset;
+    m.lineY = pose.anchorY + axisY * boundaryCanvasOffset;
 
     // Paws rest on the ledge: most of each paw is on the visible side and the boundary cuts
     // the last quarter, so they read as fingers hooked over the edge instead of floating blobs.
-    // Two pixels onto the visible side, so the paw is cut by the edge and still hittable.
+    // Two pixels onto the visible side, so the paw is cut by the edge and still hittable. They sit
+    // either side of the face along the edge, paw 0 towards smaller x (or y on the sides).
     const float inward = 2.f;
-    if (edge == kEdgeLeft || edge == kEdgeRight) {
-        m.useLine = true;
-        m.lineX = pose.anchorX + boundaryCanvasOffset;
-        m.nx = edge == kEdgeLeft ? 1.f : -1.f;
-        m.pawX[0] = m.pawX[1] = m.lineX + m.nx * inward;
-        m.pawY[0] = pose.anchorY - kPawOffset;
-        m.pawY[1] = pose.anchorY + kPawOffset;
-    } else if (edge == kEdgeTop) {
-        m.useLine = true;
-        m.lineY = pose.anchorY + boundaryCanvasOffset;
-        m.ny = 1.f;
-        m.pawY[0] = m.pawY[1] = m.lineY + m.ny * inward;
-        m.pawX[0] = pose.anchorX - kPawOffset;
-        m.pawX[1] = pose.anchorX + kPawOffset;
-    } else {
-        m.useLine = true;
-        m.lineY = pose.anchorY + boundaryCanvasOffset;
-        m.ny = -1.f;
-        m.pawY[0] = m.pawY[1] = m.lineY + m.ny * inward;
-        m.pawX[0] = pose.anchorX - kPawOffset;
-        m.pawX[1] = pose.anchorX + kPawOffset;
-    }
+    float tx = -m.ny;
+    float ty = m.nx;
+    if (tx + ty < 0.f) { tx = -tx; ty = -ty; }
+    const float footX = m.lineX + m.nx * inward;
+    const float footY = m.lineY + m.ny * inward;
+    m.pawX[0] = footX - tx * kPawOffset;
+    m.pawY[0] = footY - ty * kPawOffset;
+    m.pawX[1] = footX + tx * kPawOffset;
+    m.pawY[1] = footY + ty * kPawOffset;
     // The arms start where the shoulders actually are, next to the body below the head, so the
     // paws on the ledge read as this cat's own arms pushing itself up.
     m.armX[0] = pose.anchorX - kShoulderHalf;

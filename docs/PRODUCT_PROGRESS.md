@@ -52,6 +52,7 @@
 
 | 优先级 | 状态 | 问题描述与明确要求 | 涉及端 | 备注 |
 |---|---|---|---|---|
+| **P1** | 🟢 已修复，待发布（Linux KDE Wayland 实机验证；Windows / macOS 未编译验证） | **贴边扒边在 Linux 上扒不住、位置错位；镜像 / 旋转后左右边遮罩错误**：① KWin 会把客户端自己用 `gtk_window_move` 移动的窗口（以及新映射的窗口）夹回工作区内，小猫窗口根本越不过屏幕边缘，而遮罩却按请求位置绘制，于是悬在离边缘很远的地方。现改用标记为 pager 来源的 `_NET_MOVERESIZE_WINDOW`（`moveCatWindow`，不支持时回退 `gtk_window_move`），并在每次窗口映射（启动、全屏自动隐藏后、托盘显示）时把头部仍在显示器上的已保存位置放回去。② `resolve()` 的挂边角度与边界在屏幕坐标系，三端渲染器却在镜像 / 旋转之内绘制：开启「水平翻转」后左右边只剩一条细缝，旋转后四边都错位。现由 `shared/EdgePeek.hpp`（及 `Sources/EdgePeek.swift`）统一换算到小猫自身坐标系（`hangOnTopOfRotation` / `boundaryInCanvas` / `catHangDeg`，`peekMask` 新增 `flip` / `rotationDeg`），遮罩边界线改为任意方向半平面。③ 按住拖到边上时小猫仍是「拎后颈」姿态（头高约 22px、身体下垂），遮罩与挂边却按坐姿计算，侧边会被切掉一块、松手才回正：现在一贴上边就立即放下后颈姿态（不走渐隐，避免遮罩里闪出半透明无眼的身体），Linux / Windows 的挂边旋转支点也与遮罩统一用坐姿头心。 | Linux / Windows / macOS | 单测 `tests/edge-peek` 新增镜像 × 旋转 × 四边回归；Linux 内置 76 帧姿态与命中图逐字节不变；另发现 Windows `CatPhysics.hpp` 的 `eyeGaze` 在 `mapLook` 之后又反向旋转了一次挂边角度（Linux / macOS 无此步骤），顶边扒边时眼睛可能看反，待 Windows 实机确认 |
 | **P0** | 🟢 已纳入 v1.7.2 | **Linux/Wayland 全屏检测崩溃（#111）**：`isOtherWindowFullscreen()` 两次 `XGetWindowProperty` 调用加上 `gdk_x11_display_error_trap_push/pop` 并释放失败时的属性缓存，避免 XWayland 瞬态窗口触发 `BadWindow` SIGTRAP。 | Linux | 待原环境复测 |
 | **P1** | 🟢 已纳入 v1.7.2 | **Wayland 桌面光标冻结与 Windows 布局重键（#110 / #112）**：Linux `XQueryPointer` 无子窗口（`child == 0`）时仍采纳变化的根坐标；Windows `pollAsyncFallback` 按前台线程 `HKL` 解析主键区 VK，避免 Colemak 等自定义布局出现重复键与持键提前释放。 | Linux / Windows | 已添加键盘回归，待原环境复测 |
 | **P1** | 🟢 已纳入 v1.7.2（待实机复测） | **跨不同 DPI 外接显示器拖拽时窗口弹回原屏（#94 / #97）**：Windows 拖拽跨越不同 DPI 显示器时，`WM_DPICHANGED` 不再调用 `applyWindowScaleAndPosition` 读取尚未保存的旧 `settings.posX/posY`；仅在 `obsCaptureMode == 2`（原生边框绿幕窗口）下按当前画布位置重算外框。 | Windows | PR [#104](https://github.com/chanke17/KuroCat/pull/104) |
@@ -95,6 +96,10 @@
 ---
 
 ## 三、历史版本更新与 Bug 修复全量记录
+
+### 未发布
+
+- **贴边扒边在 Linux 上扒不住、位置错位（三端镜像 / 旋转修复）**：KWin 会把客户端 `gtk_window_move` 的窗口与新映射的窗口夹回工作区，Linux 小猫因此无法越过屏幕边缘，遮罩却按请求位置绘制。现在拖拽与贴边停靠改用 pager 来源的 `_NET_MOVERESIZE_WINDOW`（不支持的窗口管理器回退 `gtk_window_move`），每次窗口映射时把头部仍在显示器上的已保存位置恢复，重启或全屏隐藏后仍扒在边上。同时修复三端在「水平翻转」或旋转时左右边（旋转时四边）的挂边方向与遮罩错位：屏幕坐标的结果统一换算到小猫自身坐标系，遮罩边界线支持任意方向。按住拖到边上时不再保持拎后颈姿态（侧边曾被切掉一块、松手才回正），一贴边就立即换成扒边坐姿。
 
 ### `v1.7.2`（2026-12-03）
 

@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
             for (int y = 0; y < 320; y += 2) {
                 for (int x = 0; x < 360; x += 2) {
 #ifdef KUROCAT_SKINSPEC
-                    CatHitZone z = CatRenderer::hitTest({(float)x, (float)y}, p, builtInSkin((CatCoatTheme)coat));
+                    CatHitZone z = CatRenderer::hitTest({(float)x, (float)y}, p, builtInSkin((CatCoatTheme)coat), false, 0.0f);
 #else
                     CatHitZone z = CatRenderer::hitTest({(float)x, (float)y}, p, (CatCoatTheme)coat);
 #endif

@@ -229,10 +229,14 @@ enum CatRenderer {
             sample.scruff = 0
             let pose = EdgePeek.poseOf(sample)
             let reveal = max(0, min(1, physics.edgePeekReveal.value))
+            // `p` is in the cat's own frame (canvasPointToCatSpace with the shared settings), so
+            // the mask is built in that frame too.
             let mask = EdgePeek.peekMask(pose, physics.edgePeekEdge, physics.edgePeekBoundary,
                                          EdgePeek.maskEllipseMix(physics.edgePeek.value, reveal),
                                          max(0, min(1, physics.edgePeekPaws.value)) * (1 - reveal),
-                                         physics.edgePeekHang.value)
+                                         physics.edgePeekHang.value,
+                                         flip: CatSettings.shared.flipHorizontal,
+                                         rotationDeg: CatSettings.shared.rotationDeg)
             if mask.active && EdgePeek.maskContains(mask, p.x, p.y) { return .head }
             return .none
         }
@@ -396,7 +400,8 @@ enum CatRenderer {
 
     /// Head-only mask plus the two paws gripping the edge. Drawn as one path so the paws can sit
     /// outside the cheek ellipse while the boundary still cuts them.
-    private static func beginEdgePeek(in ctx: CGContext, physics: CatPhysics, skin: SkinSpec) -> Bool {
+    private static func beginEdgePeek(in ctx: CGContext, physics: CatPhysics, skin: SkinSpec,
+                                      flipped: Bool, rotationDeg: CGFloat) -> Bool {
         let amount = physics.edgePeek.value
         if amount < 0.01 || physics.edgePeekEdge == 0 { return false }
         var sample = edgePeekSample(physics: physics, skin: skin)
@@ -406,10 +411,12 @@ enum CatRenderer {
         let mask = EdgePeek.peekMask(pose, physics.edgePeekEdge, physics.edgePeekBoundary,
                                      EdgePeek.maskEllipseMix(amount, reveal),
                                      max(0, min(1, physics.edgePeekPaws.value)) * (1 - reveal),
-                                     physics.edgePeekHang.value)
+                                     physics.edgePeekHang.value,
+                                     flip: flipped, rotationDeg: rotationDeg)
         if !mask.active { return false }
         ctx.saveGState()
-        let hang = physics.edgePeekHang.value * .pi / 180
+        // The hang is drawn inside the mirror, where a mirrored turn runs the other way.
+        let hang = EdgePeek.catHangDeg(physics.edgePeekHang.value, flip: flipped) * .pi / 180
         func applyHang(_ angle: CGFloat) {
             ctx.translateBy(x: pose.anchorX, y: pose.anchorY)
             ctx.rotate(by: angle)
@@ -444,12 +451,14 @@ enum CatRenderer {
         }
         ctx.clip()
         if mask.useLine {
-            let boundary: CGRect
-            if mask.nx > 0.5 { boundary = CGRect(x: mask.lineX, y: mask.lineY - big, width: big, height: big * 2) }
-            else if mask.nx < -0.5 { boundary = CGRect(x: mask.lineX - big, y: mask.lineY - big, width: big, height: big * 2) }
-            else if mask.ny > 0.5 { boundary = CGRect(x: mask.lineX - big, y: mask.lineY, width: big * 2, height: big) }
-            else { boundary = CGRect(x: mask.lineX - big, y: mask.lineY - big, width: big * 2, height: big) }
-            ctx.addRect(boundary)
+            // Keep the screen side of the edge: a half plane along the normal, which is only
+            // axis-aligned in the cat's frame when the cat is not rotated. The path survives the
+            // state restore (it is not part of the graphics state).
+            ctx.saveGState()
+            ctx.translateBy(x: mask.lineX, y: mask.lineY)
+            ctx.rotate(by: atan2(mask.ny, mask.nx))
+            ctx.addRect(CGRect(x: 0, y: -big, width: big, height: big * 2))
+            ctx.restoreGState()
             ctx.clip()
         }
         // Hang the whole drawing inside the clip: top edge upside down, sides a quarter turn.
@@ -478,7 +487,8 @@ enum CatRenderer {
             ctx.saveGState()
             applyCanvasTransform(in: ctx, flipped: flipped, rotationDeg: rotationDeg)
         }
-        let peekClip = beginEdgePeek(in: ctx, physics: physics, skin: settings.activeSkin)
+        let peekClip = beginEdgePeek(in: ctx, physics: physics, skin: settings.activeSkin,
+                                     flipped: flipped, rotationDeg: rotationDeg)
         let skin = settings.activeSkin
         let scruff = max(0, min(1, physics.scruffDrag.value))
         let lie = max(0, min(1, physics.lieIntensity.value))

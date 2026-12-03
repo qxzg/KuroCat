@@ -6090,11 +6090,13 @@ static POINT clampEdgePeekOrigin(AppState& app, POINT origin, bool dragging) {
     }
     app.physics.edgePeekRevealTarget = reveal;
     app.physics.edgePeekTarget = result.peekTarget;
-    app.physics.edgePeekHangTarget = result.hangDeg;
+    // resolve() answers in screen space; the renderer hangs the cat inside the user's rotation and
+    // mirror, so store the turn on top of that rotation and the distance in the cat's canvas units.
+    app.physics.edgePeekHangTarget = edgepeek::hangOnTopOfRotation(result.hangDeg, result.edge, app.settings.rotationDeg);
     app.physics.edgePeekEdge = result.edge;
     // The boundary is the real screen edge and the window does not move for the reveal (the drawn
     // cat props itself up instead), so the cut line stays exactly on the edge.
-    app.physics.edgePeekBoundary = result.boundaryOffset / scale;
+    app.physics.edgePeekBoundary = edgepeek::boundaryInCanvas(result.boundaryOffset, scale, app.settings.rotationDeg);
     app.physics.edgePeekHold = !dragging && result.edge != 0;
 
     app.physics.edgePeekBaseX = base.x + (int)std::lround(result.headX - headX);
@@ -6123,7 +6125,7 @@ static void applyEdgePeekMask(AppState& app, int w, int h) {
         pose, app.physics.edgePeekEdge, app.physics.edgePeekBoundary,
         edgepeek::maskEllipseMix(peek, reveal),
         app.physics.edgePeekPaws.value * (1.0f - reveal),
-        app.physics.edgePeekHang.value);
+        app.physics.edgePeekHang.value, app.settings.flipHorizontal, app.settings.rotationDeg);
     if (!mask.active) return;
     const float sx = (float)w / CatPhysics::CanvasWidth;
     const float sy = (float)h / CatPhysics::CanvasHeight;
@@ -6270,7 +6272,7 @@ void tickAndRender(AppState& app) {
                 app.hasLastHover = false;
             } else {
                 Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, app.settings.flipHorizontal, app.settings.rotationDeg);
-                CatHitZone zone = CatRenderer::hitTest(cp, app.physics, activeSkin(app));
+                CatHitZone zone = CatRenderer::hitTest(cp, app.physics, activeSkin(app), app.settings.flipHorizontal, app.settings.rotationDeg);
                 app.physics.updateTailHover(&cp);
                 if (zone == CatHitZone::Head) {
                     bool skipPetForHunt = ((curSkin.renderStyle == SkinRenderStyle::Douni || curSkin.renderStyle == SkinRenderStyle::Beagle) && app.physics.huntIntensity.value > 0.20f);

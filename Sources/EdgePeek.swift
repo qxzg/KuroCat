@@ -241,6 +241,49 @@ enum EdgePeek {
         return CGPoint(x: screenX, y: screenY)
     }
 
+    // resolve() answers in screen space, but the renderer draws the hang and the mask in the cat's
+    // own frame: inside the user's rotation (scaled by the same fit factor canvasToScreen uses) and
+    // inside the horizontal mirror. These carry a result across, so a mirrored or rotated cat still
+    // hangs off the edge it was dragged to, with its ears pointing into the screen.
+    static func rotationFit(_ rotationDeg: CGFloat) -> CGFloat {
+        if abs(rotationDeg) <= 0.05 { return 1 }
+        return 1 - abs(sin(rotationDeg * 0.017453292519943295)) * 0.14
+    }
+
+    static func wrapDeg(_ deg: CGFloat) -> CGFloat {
+        var d = deg
+        while d > 180 { d -= 360 }
+        while d <= -180 { d += 360 }
+        return d
+    }
+
+    /// The hang the physics stores: the turn on top of the user's rotation that leaves the cat
+    /// hanging off the edge the same way whatever that rotation is. mapLook adds it back.
+    static func hangOnTopOfRotation(_ screenHangDeg: CGFloat, edge: Int, rotationDeg: CGFloat) -> CGFloat {
+        edge == 0 ? 0 : wrapDeg(screenHangDeg - rotationDeg)
+    }
+
+    /// The screen distance to the boundary in the cat's own canvas units.
+    static func boundaryInCanvas(_ screenOffset: CGFloat, scale: CGFloat, rotationDeg: CGFloat) -> CGFloat {
+        screenOffset / (max(0.05, scale) * rotationFit(rotationDeg))
+    }
+
+    /// The stored hang as the renderer applies it, inside the mirror: a mirrored turn runs the
+    /// other way.
+    static func catHangDeg(_ hangDeg: CGFloat, flip: Bool) -> CGFloat {
+        flip ? -hangDeg : hangDeg
+    }
+
+    /// A screen-space direction expressed in the cat's own frame (undo the rotation, then the mirror).
+    static func screenDirToCat(_ x: CGFloat, _ y: CGFloat, flip: Bool, rotationDeg: CGFloat) -> (CGFloat, CGFloat) {
+        let rad = -rotationDeg * 0.017453292519943295
+        let c = cos(rad)
+        let s = sin(rad)
+        let outX = x * c - y * s
+        let outY = x * s + y * c
+        return (flip ? -outX : outX, outY)
+    }
+
     static func originDelta(yDown: Bool, headDx: CGFloat, headDy: CGFloat) -> CGPoint {
         CGPoint(x: headDx, y: yDown ? headDy : -headDy)
     }
@@ -319,11 +362,15 @@ enum EdgePeek {
         var pawR: CGFloat = pawRadius
     }
 
-    /// boundaryOffset: signed canvas distance from the head centre to the screen edge.
+    /// boundaryOffset: signed distance from the head centre to the screen edge along the screen
+    /// axis that crosses it, in the cat's canvas units (boundaryInCanvas). hangDeg is the stored hang
+    /// (hangOnTopOfRotation). flip and rotationDeg are the user's mirror and rotation: the mask is
+    /// built in the cat's own frame, the one the renderer and hit tests use.
     /// ellipseMix 0 keeps the whole cat, 1 clips to the head. Paws are their own visible region
     /// in the renderers but are always clipped by the boundary, so they read as hooked over it.
     static func peekMask(_ pose: CanvasPose, _ edge: Int, _ boundaryOffset: CGFloat,
-                         _ ellipseMix: CGFloat, _ pawMix: CGFloat, _ rotationDeg: CGFloat) -> PeekMask {
+                         _ ellipseMix: CGFloat, _ pawMix: CGFloat, _ hangDeg: CGFloat,
+                         flip: Bool, rotationDeg: CGFloat) -> PeekMask {
         var m = PeekMask()
         if edge == 0 { return m }
         m.active = true
@@ -344,31 +391,34 @@ enum EdgePeek {
         let bandRx = min(pose.clipRx, pose.clipBottom * 1.1)
         m.rx = 420 + (bandRx - 420) * t
         m.ry = max((top + bottom) * 0.5, top)
-        m.rotationDeg = rotationDeg
+        m.rotationDeg = catHangDeg(hangDeg, flip: flip)
         m.useEllipse = m.rx < 419 || m.ry < 419
+        // The screen axis that crosses the edge and the inward normal, carried into the cat's frame.
+        let sideEdge = edge == edgeLeft || edge == edgeRight
+        let axisSX: CGFloat = sideEdge ? 1 : 0
+        let axisSY: CGFloat = sideEdge ? 0 : 1
+        let inSign: CGFloat = (edge == edgeLeft || edge == edgeTop) ? 1 : -1
+        let axis = screenDirToCat(axisSX, axisSY, flip: flip, rotationDeg: rotationDeg)
+        let normal = screenDirToCat(axisSX * inSign, axisSY * inSign, flip: flip, rotationDeg: rotationDeg)
+        m.nx = normal.0
+        m.ny = normal.1
+        m.useLine = true
+        m.lineX = pose.anchorX + axis.0 * boundaryOffset
+        m.lineY = pose.anchorY + axis.1 * boundaryOffset
         // Paws rest on the ledge: most of each paw is on the visible side and the boundary cuts the
         // last quarter, so they read as fingers hooked over the edge instead of floating blobs.
+        // They sit either side of the face along the edge, paw 0 towards smaller x (or y on the sides).
         let inward: CGFloat = 2
-        if edge == edgeLeft || edge == edgeRight {
-            let side = edge == edgeLeft ? CGFloat(1) : CGFloat(-1)
-            m.useLine = true
-            m.lineX = pose.anchorX + boundaryOffset
-            m.nx = side
-            m.pawX = (m.lineX + side * inward, m.lineX + side * inward)
-            m.pawY = (pose.anchorY - pawOffset, pose.anchorY + pawOffset)
-        } else if edge == edgeTop {
-            m.useLine = true
-            m.lineY = pose.anchorY + boundaryOffset
-            m.ny = 1
-            m.pawY = (m.lineY + inward, m.lineY + inward)
-            m.pawX = (pose.anchorX - pawOffset, pose.anchorX + pawOffset)
-        } else {
-            m.useLine = true
-            m.lineY = pose.anchorY + boundaryOffset
-            m.ny = -1
-            m.pawY = (m.lineY - inward, m.lineY - inward)
-            m.pawX = (pose.anchorX - pawOffset, pose.anchorX + pawOffset)
+        var tx = -m.ny
+        var ty = m.nx
+        if tx + ty < 0 {
+            tx = -tx
+            ty = -ty
         }
+        let footX = m.lineX + m.nx * inward
+        let footY = m.lineY + m.ny * inward
+        m.pawX = (footX - tx * pawOffset, footX + tx * pawOffset)
+        m.pawY = (footY - ty * pawOffset, footY + ty * pawOffset)
         // The arms start where the shoulders actually are, next to the body below the head, so the
         // paws on the ledge read as this cat's own arms pushing itself up.
         m.armX = (pose.anchorX - shoulderHalf, pose.anchorX + shoulderHalf)

@@ -1405,12 +1405,22 @@ final class CatPhysics {
             scruffDragDx *= 0.80
             scruffDragDy *= 0.80
         }
-        scruffDrag.target = isScruffDragging ? 1.0 : 0.0
+        // Once a drag latches onto a screen edge the cat grips the ledge with its front paws instead
+        // of dangling from the scruff: the peek mask, the hang and the parked window all use the
+        // seated pose, so the lift lets go while the button is still held, not only on release. It
+        // lets go at once: the lifted pose fades out translucent with nothing under it, which would
+        // flash an eyeless ghost inside the closing mask.
+        let scruffLifted = isScruffDragging && edgePeekTarget < 0.5
+        if isScruffDragging && !scruffLifted {
+            scruffDrag.value = 0
+            scruffDrag.velocity = 0
+        }
+        scruffDrag.target = scruffLifted ? 1.0 : 0.0
         // Positive scruffSwing when dragged right (+dx) rotates dangling tips left (trailing behind motion)
-        scruffSwing.target = isScruffDragging ? 0.92 * tanh(scruffDragDx / 18.0) : 0.0
+        scruffSwing.target = scruffLifted ? 0.92 * tanh(scruffDragDx / 18.0) : 0.0
         // Positive scruffSwingY when dragged up (-dy) stretches limbs/tail down; negative when dragged down floats them up
-        scruffSwingY.target = isScruffDragging ? 0.78 * tanh(-scruffDragDy / 18.0) : 0.0
-        scruffTailSwing.target = isScruffDragging ? 1.22 * tanh(scruffDragDx / 16.0) : 0.0
+        scruffSwingY.target = scruffLifted ? 0.78 * tanh(-scruffDragDy / 18.0) : 0.0
+        scruffTailSwing.target = scruffLifted ? 1.22 * tanh(scruffDragDx / 16.0) : 0.0
         scruffDrag.step(dt: dt, stiffness: 190, damping: 17)
         if !isScruffDragging && scruffDrag.value < 0.005 { scruffStartedHoldingPen = false }
         scruffSwing.step(dt: dt, stiffness: 92, damping: 7.4)

@@ -439,7 +439,7 @@ static void updateInputShape(LinuxApp& app) {
             int start = -1;
             for (int x = 0; x <= width; ++x) {
                 Pt p = CatRenderer::canvasPointToCatSpace({(x + 0.5f) / s, (y + 0.5f) / s}, app.settings.flipHorizontal, app.settings.rotationDeg);
-                bool hit = x < width && CatRenderer::hitTest(p, app.physics, activeSkin(app)) != CatHitZone::None;
+                bool hit = x < width && CatRenderer::hitTest(p, app.physics, activeSkin(app), app.settings.flipHorizontal, app.settings.rotationDeg) != CatHitZone::None;
                 if (hit && start < 0) start = x;
                 if (!hit && start >= 0) { cairo_rectangle_int_t r{start, y, x - start, 1}; cairo_region_union_rectangle(reg, &r); start = -1; }
             }
@@ -2884,7 +2884,7 @@ static gboolean onDraw(GtkWidget* widget, cairo_t* cr, gpointer) {
                 pose, g_app->physics.edgePeekEdge, g_app->physics.edgePeekBoundary,
                 edgepeek::maskEllipseMix(peek, g_app->physics.edgePeekReveal.value),
                 g_app->physics.edgePeekPaws.value * (1.0f - std::clamp(g_app->physics.edgePeekReveal.value, 0.0f, 1.0f)),
-                g_app->physics.edgePeekHang.value);
+                g_app->physics.edgePeekHang.value, g_app->settings.flipHorizontal, g_app->settings.rotationDeg);
             cairo_save(cr);
             cairo_scale(cr, (double)w / CatPhysics::CanvasWidth, (double)h / CatPhysics::CanvasHeight);
             cairo_matrix_t compositeMatrix;
@@ -2921,12 +2921,15 @@ static gboolean onDraw(GtkWidget* widget, cairo_t* cr, gpointer) {
             if (!bodyRegion) cairo_rectangle(cr, -1000.0, -1000.0, 4000.0, 4000.0);
             cairo_clip(cr);
             if (mask.useLine) {
-                const double L = 400.0;
+                // Keep the screen side of the edge: a half plane along the normal, which is only
+                // axis-aligned in the cat's frame when the cat is not rotated.
+                const double L = 800.0;
                 cairo_new_path(cr);
-                if (mask.nx > 0.5f) cairo_rectangle(cr, mask.lineX, mask.lineY - L, L, L * 2.0);
-                else if (mask.nx < -0.5f) cairo_rectangle(cr, mask.lineX - L, mask.lineY - L, L, L * 2.0);
-                else if (mask.ny > 0.5f) cairo_rectangle(cr, mask.lineX - L, mask.lineY, L * 2.0, L);
-                else cairo_rectangle(cr, mask.lineX - L, mask.lineY - L, L * 2.0, L);
+                cairo_save(cr);
+                cairo_translate(cr, mask.lineX, mask.lineY);
+                cairo_rotate(cr, std::atan2((double)mask.ny, (double)mask.nx));
+                cairo_rectangle(cr, 0.0, -L, L, L * 2.0);
+                cairo_restore(cr);
                 cairo_clip(cr);
             }
             cairo_set_matrix(cr, &compositeMatrix);
@@ -2969,6 +2972,64 @@ static void dismissEditBoxOnOutsideClick(LinuxApp& app) {
     app.settings.isEditMode = false;
     updateInputShape(app);
     gtk_widget_queue_draw(app.drawArea);
+}
+
+// Moves the cat window to (x, y) in GTK logical coordinates. KWin keeps a window that the client
+// moves itself (and one that is newly mapped) inside the work area, so a plain gtk_window_move
+// could never push the cat past a screen edge to hang off it. A _NET_MOVERESIZE_WINDOW request
+// marked as coming from a pager is placed as asked, as Windows and macOS place the window. Window
+// managers without it, and the unmapped window, still get gtk_window_move.
+static void moveCatWindow(LinuxApp& app, int x, int y) {
+    if (!app.window) return;
+    GdkWindow* gw = gtk_widget_get_window(app.window);
+    if (gw && GDK_IS_X11_WINDOW(gw) && gtk_widget_get_mapped(app.window)) {
+        GdkScreen* screen = gdk_window_get_screen(gw);
+        if (gdk_x11_screen_supports_net_wm_hint(screen, gdk_atom_intern_static_string("_NET_MOVERESIZE_WINDOW"))) {
+            GdkDisplay* display = gdk_window_get_display(gw);
+            const long scale = std::max(1, gdk_window_get_scale_factor(gw));
+            XEvent ev = {};
+            ev.xclient.type = ClientMessage;
+            ev.xclient.window = GDK_WINDOW_XID(gw);
+            ev.xclient.message_type = gdk_x11_get_xatom_by_name_for_display(display, "_NET_MOVERESIZE_WINDOW");
+            ev.xclient.format = 32;
+            // NorthWest gravity, x and y given, source indication 2 (pager).
+            ev.xclient.data.l[0] = NorthWestGravity | (1L << 8) | (1L << 9) | (2L << 12);
+            ev.xclient.data.l[1] = (long)x * scale;
+            ev.xclient.data.l[2] = (long)y * scale;
+            XSendEvent(GDK_DISPLAY_XDISPLAY(display), GDK_WINDOW_XID(gdk_screen_get_root_window(screen)), False,
+                       SubstructureRedirectMask | SubstructureNotifyMask, &ev);
+            gdk_display_flush(display);
+            return;
+        }
+    }
+    gtk_window_move(GTK_WINDOW(app.window), x, y);
+}
+
+// KWin also pulls every newly mapped window fully back into the work area, which would take a cat
+// parked on a screen edge off its ledge at every start and every time it is shown again (fullscreen
+// auto-hide, tray toggle). Put it back where it was saved, as long as its head is still on a monitor
+// (a saved spot on an unplugged screen keeps the window manager's placement).
+static void restoreSavedWindowPosition(LinuxApp& app) {
+    if (!app.window || app.settings.obsCaptureMode != 0) return;
+    const int x = app.settings.posX, y = app.settings.posY;
+    if (x == -99999 || y == -99999) return;
+    edgepeek::HeadSample sample = CatRenderer::edgePeekSample(app.physics, activeSkin(app));
+    sample.scruff = 0.0f;
+    const edgepeek::CanvasPose pose = edgepeek::poseOf(sample);
+    float headX = 0.0f, headY = 0.0f;
+    edgepeek::canvasToScreen(pose.anchorX, pose.anchorY, app.settings.flipHorizontal, app.settings.rotationDeg,
+                              (float)x, (float)y, std::max(0.2f, app.settings.scale), true, headX, headY);
+    GdkDisplay* display = gdk_display_get_default();
+    if (!display) return;
+    bool onMonitor = false;
+    for (int i = 0, n = gdk_display_get_n_monitors(display); i < n && !onMonitor; ++i) {
+        GdkMonitor* monitor = gdk_display_get_monitor(display, i);
+        if (!monitor) continue;
+        GdkRectangle geo = {};
+        gdk_monitor_get_geometry(monitor, &geo);
+        onMonitor = edgepeek::containsPoint({ (float)geo.x, (float)geo.y, (float)geo.width, (float)geo.height }, headX, headY);
+    }
+    if (onMonitor) moveCatWindow(app, x, y);
 }
 
 static void applyEdgePeek(LinuxApp& app, int* gtkX, int* gtkY, bool dragging) {
@@ -3049,11 +3110,13 @@ static void applyEdgePeek(LinuxApp& app, int* gtkX, int* gtkY, bool dragging) {
     }
     app.physics.edgePeekRevealTarget = reveal;
     app.physics.edgePeekTarget = result.peekTarget;
-    app.physics.edgePeekHangTarget = result.hangDeg;
+    // resolve() answers in screen space; the renderer hangs the cat inside the user's rotation and
+    // mirror, so store the turn on top of that rotation and the distance in the cat's canvas units.
+    app.physics.edgePeekHangTarget = edgepeek::hangOnTopOfRotation(result.hangDeg, result.edge, app.settings.rotationDeg);
     app.physics.edgePeekEdge = result.edge;
     // The boundary is the real screen edge and the window does not move for the reveal (the drawn
     // cat props itself up instead), so the cut line stays exactly on the edge.
-    app.physics.edgePeekBoundary = result.boundaryOffset / drawScale;
+    app.physics.edgePeekBoundary = edgepeek::boundaryInCanvas(result.boundaryOffset, drawScale, app.settings.rotationDeg);
     app.physics.edgePeekHold = !dragging && result.edge != 0;
 
     float dx = 0.0f, dy = 0.0f;
@@ -3066,7 +3129,7 @@ static void applyEdgePeek(LinuxApp& app, int* gtkX, int* gtkY, bool dragging) {
         *gtkX += gtkDx;
         *gtkY += gtkDy;
     } else {
-        gtk_window_move(GTK_WINDOW(app.window), app.winX + gtkDx, app.winY + gtkDy);
+        moveCatWindow(app, app.winX + gtkDx, app.winY + gtkDy);
         app.winX += gtkDx;
         app.winY += gtkDy;
         app.settings.posX = app.winX;
@@ -3204,7 +3267,7 @@ static gboolean onMotionNotify(GtkWidget*, GdkEventMotion* evt, gpointer) {
         float localDy = dx * s + dy * c;
         g_app->physics.setDragging(g_app->settings.enableDragAnimation, g_app->settings.flipHorizontal ? -localDx : localDx, localDy);
         applyEdgePeek(*g_app, &nx, &ny, true);
-        gtk_window_move(GTK_WINDOW(g_app->window), nx, ny);
+        moveCatWindow(*g_app, nx, ny);
         return TRUE;
     }
     return FALSE;
@@ -3656,7 +3719,7 @@ static gboolean onFrameTick(gpointer) {
                 (cur.y - (float)winY) / (float)winH * CatPhysics::CanvasHeight
             };
             Pt cp = CatRenderer::canvasPointToCatSpace(rawCp, g_app->settings.flipHorizontal, g_app->settings.rotationDeg);
-            CatHitZone zone = CatRenderer::hitTest(cp, g_app->physics, activeSkin(*g_app));
+            CatHitZone zone = CatRenderer::hitTest(cp, g_app->physics, activeSkin(*g_app), g_app->settings.flipHorizontal, g_app->settings.rotationDeg);
             g_app->physics.updateTailHover(&cp);
             if (zone == CatHitZone::Head) {
                 bool skipPetForHunt = ((activeSkin(*g_app).renderStyle == SkinRenderStyle::Douni || activeSkin(*g_app).renderStyle == SkinRenderStyle::Beagle)
@@ -3996,6 +4059,10 @@ int main(int argc, char** argv) {
     }), nullptr);
     g_signal_connect(app.window, "configure-event", G_CALLBACK(+[](GtkWidget*, GdkEventConfigure*, gpointer) -> gboolean {
         if (g_app) refreshWindowGeometry(*g_app);
+        return FALSE;
+    }), nullptr);
+    g_signal_connect(app.window, "map-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer) -> gboolean {
+        if (g_app) restoreSavedWindowPosition(*g_app);
         return FALSE;
     }), nullptr);
     g_signal_connect(app.window, "destroy", G_CALLBACK(gtk_main_quit), nullptr);

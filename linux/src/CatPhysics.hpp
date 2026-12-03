@@ -938,10 +938,20 @@ public:
             scruffDizzyIntensity.target = 0.0f;
         }
         scruffDizzyIntensity.step(dt, 90.0f, 15.0f);
-        scruffDrag.target = isScruffDragging_ ? 1.0f : 0.0f;
-        scruffSwing.target = isScruffDragging_ ? 0.92f * std::tanh(scruffDragDx_ / 18.0f) : 0.0f;
-        scruffSwingY.target = isScruffDragging_ ? 0.78f * std::tanh(-scruffDragDy_ / 18.0f) : 0.0f;
-        scruffTailSwing.target = isScruffDragging_ ? 1.22f * std::tanh(scruffDragDx_ / 16.0f) : 0.0f;
+        // Once a drag latches onto a screen edge the cat grips the ledge with its front paws instead
+        // of dangling from the scruff: the peek mask, the hang and the parked window all use the
+        // seated pose, so the lift lets go while the button is still held, not only on release. It
+        // lets go at once: the lifted pose fades out translucent with nothing under it, which would
+        // flash an eyeless ghost inside the closing mask.
+        const bool scruffLifted = isScruffDragging_ && edgePeekTarget < 0.5f;
+        if (isScruffDragging_ && !scruffLifted) {
+            scruffDrag.value = 0.0f;
+            scruffDrag.velocity = 0.0f;
+        }
+        scruffDrag.target = scruffLifted ? 1.0f : 0.0f;
+        scruffSwing.target = scruffLifted ? 0.92f * std::tanh(scruffDragDx_ / 18.0f) : 0.0f;
+        scruffSwingY.target = scruffLifted ? 0.78f * std::tanh(-scruffDragDy_ / 18.0f) : 0.0f;
+        scruffTailSwing.target = scruffLifted ? 1.22f * std::tanh(scruffDragDx_ / 16.0f) : 0.0f;
         scruffDrag.step(dt, 190.0f, 17.0f);
         scruffSwing.step(dt, 92.0f, 7.4f);
         scruffSwingY.step(dt, 108.0f, 8.4f);

@@ -259,7 +259,9 @@ public:
         return s;
     }
 
-    static CatHitZone hitTest(Pt p, const CatPhysics& physics, const SkinSpec& skin) {
+    /// `p` is in the cat's own frame (canvasPointToCatSpace); flip and rotationDeg are the settings
+    /// that mapped it there, which the edge-peek mask needs to find the real screen edge.
+    static CatHitZone hitTest(Pt p, const CatPhysics& physics, const SkinSpec& skin, bool flip, float rotationDeg) {
         // Match hit testing to the mask the renderer actually applied, so whatever is left visible
         // on screen — the eye band while parked, the propped-up chest while revealed — is grabbable.
         if (physics.edgePeek.value > 0.01f) {
@@ -271,7 +273,7 @@ public:
                 pose, physics.edgePeekEdge, physics.edgePeekBoundary,
                 edgepeek::maskEllipseMix(physics.edgePeek.value, reveal),
                 std::clamp(physics.edgePeekPaws.value, 0.0f, 1.0f) * (1.0f - reveal),
-                physics.edgePeekHang.value);
+                physics.edgePeekHang.value, flip, rotationDeg);
             if (mask.active && edgepeek::maskContains(mask, p.x, p.y)) return CatHitZone::Head;
             return CatHitZone::None;
         }
@@ -395,13 +397,17 @@ public:
         cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
 
         // The head-only mask is applied to the finished layer (see onDraw), but the upside-down pose
-        // on the top edge and the quarter turn on the sides are content rotations, so they live here.
+        // on the top edge and the quarter turn on the sides are content rotations, so they live here,
+        // inside the mirror (catHangDeg turns a mirrored cat the other way).
         bool peekHang = false;
         if (physics.edgePeek.value > 0.01f && std::fabs(physics.edgePeekHang.value) > 0.05f) {
-            const edgepeek::CanvasPose pose = edgepeek::poseOf(edgePeekSample(physics, skin));
+            // Pivot on the settled head, the same anchor the mask rotates its ellipse around.
+            edgepeek::HeadSample hangSample = edgePeekSample(physics, skin);
+            hangSample.scruff = 0.0f;
+            const edgepeek::CanvasPose pose = edgepeek::poseOf(hangSample);
             cairo_save(cr);
             cairo_translate(cr, pose.anchorX, pose.anchorY);
-            cairo_rotate(cr, (double)physics.edgePeekHang.value * (PI / 180.0));
+            cairo_rotate(cr, (double)edgepeek::catHangDeg(physics.edgePeekHang.value, settings.flipHorizontal) * (PI / 180.0));
             cairo_translate(cr, -pose.anchorX, -pose.anchorY);
             peekHang = true;
         }

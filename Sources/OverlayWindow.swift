@@ -736,11 +736,15 @@ final class CatCanvasView: NSView {
         }
         physics.edgePeekRevealTarget = reveal
         physics.edgePeekTarget = result.peekTarget
-        physics.edgePeekHangTarget = result.hangDeg
+        // resolve() answers in screen space; the renderer hangs the cat inside the user's rotation
+        // and mirror, so store the turn on top of that rotation and the distance in canvas units.
+        physics.edgePeekHangTarget = EdgePeek.hangOnTopOfRotation(result.hangDeg, edge: result.edge,
+                                                                  rotationDeg: settings.rotationDeg)
         physics.edgePeekEdge = result.edge
         // The boundary is the real screen edge and the window does not move for the reveal (the
         // drawn cat props itself up instead), so the cut line stays exactly on the edge.
-        physics.edgePeekBoundary = result.boundaryOffset / scale
+        physics.edgePeekBoundary = EdgePeek.boundaryInCanvas(result.boundaryOffset, scale: scale,
+                                                             rotationDeg: settings.rotationDeg)
         physics.edgePeekHold = !isDragging && result.edge != 0
         let delta = EdgePeek.originDelta(yDown: false,
                                          headDx: result.headX - head.x,

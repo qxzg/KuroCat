@@ -111,10 +111,10 @@ int main() {
         CHECK(near(maskEllipseMix(1.f, 0.f), 1.f), "parked keeps the narrow band");
         CHECK(near(maskEllipseMix(1.f, 1.f), 1.f - kRevealOpen), "reveal opens the ellipse partway");
         CHECK(near(maskEllipseMix(1.f, 0.5f), 1.f - 0.5f * kRevealOpen), "reveal eases the ellipse");
-        PeekMask open = peekMask(p, kEdgeBottom, kSnapInside, maskEllipseMix(1.f, 1.f), 0.f, 0.f);
+        PeekMask open = peekMask(p, kEdgeBottom, kSnapInside, maskEllipseMix(1.f, 1.f), 0.f, 0.f, false, 0.f);
         CHECK(open.useLine && near(open.lineY, p.anchorY + kSnapInside), "reveal keeps the cut on the edge");
         // Parked, only the eye band shows; propping up has to uncover the whole head, ears included.
-        PeekMask shut = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f);
+        PeekMask shut = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f, false, 0.f);
         CHECK(!maskContains(shut, p.anchorX, p.anchorY - (p.clipTop - 6.f)), "parked hides the ears");
         CHECK(maskContains(open, p.anchorX, p.anchorY - (p.clipTop - 6.f)), "revealed shows the ears");
         CHECK(maskContains(open, p.anchorX, p.anchorY + 20.f - revealLift(1.f)), "revealed shows a slice of chest");
@@ -161,20 +161,20 @@ int main() {
     {
         CanvasPose p;
         const float bandTop = p.clipBottom * kEyeBandChinRatio;
-        PeekMask bottom = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f);
+        PeekMask bottom = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f, false, 0.f);
         CHECK(bottom.active && bottom.useLine && bottom.ny < 0.f, "bottom boundary faces up");
         CHECK(maskContains(bottom, p.anchorX, p.anchorY - 2.f), "keeps the eyes");
         CHECK(!maskContains(bottom, p.anchorX, p.anchorY + kLedgeReach + 40.f), "hides the body below the edge");
-        PeekMask top = peekMask(p, kEdgeTop, -kSnapInside, 1.f, 1.f, 180.f);
+        PeekMask top = peekMask(p, kEdgeTop, -kSnapInside, 1.f, 1.f, 180.f, false, 0.f);
         CHECK(top.ny > 0.f, "top boundary faces down");
         CHECK(maskContains(top, p.anchorX, p.anchorY + 2.f), "keeps the hanging eyes");
         CHECK(!maskContains(top, p.anchorX, p.anchorY - kLedgeReach - 40.f), "hides the body above the edge");
-        PeekMask left = peekMask(p, kEdgeLeft, -kSnapInside, 1.f, 1.f, 90.f);
+        PeekMask left = peekMask(p, kEdgeLeft, -kSnapInside, 1.f, 1.f, 90.f, false, 0.f);
         CHECK(left.useLine && left.nx > 0.f, "left boundary faces inward");
         CHECK(maskContains(left, p.anchorX + 10, p.anchorY), "left keeps the inside of the boundary");
         CHECK(!maskContains(left, left.lineX - 20.f, p.anchorY), "left drops the outside of the boundary");
         CHECK(!maskContains(left, p.anchorX - kLedgeReach - 40.f, p.anchorY), "left hides the body");
-        PeekMask right = peekMask(p, kEdgeRight, kSnapInside, 1.f, 1.f, -90.f);
+        PeekMask right = peekMask(p, kEdgeRight, kSnapInside, 1.f, 1.f, -90.f, false, 0.f);
         CHECK(right.useLine && right.nx < 0.f, "right boundary faces inward");
         CHECK(maskContains(right, p.anchorX - 10, p.anchorY), "right keeps the inside of the boundary");
         CHECK(!maskContains(right, right.lineX + 20.f, p.anchorY), "right drops the outside of the boundary");
@@ -187,12 +187,12 @@ int main() {
     // ...and nothing outside that band, so the head top, chest and desk cannot leak back in.
     {
         CanvasPose p;
-        PeekMask m = peekMask(p, kEdgeBottom, 400.f, 1.f, 1.f, 0.f);
+        PeekMask m = peekMask(p, kEdgeBottom, 400.f, 1.f, 1.f, 0.f, false, 0.f);
         CHECK(maskContains(m, p.anchorX, p.anchorY - 2.f), "keeps the eyes");
         CHECK(!maskContains(m, p.anchorX, p.anchorY - (p.clipTop - 6.f)), "the band closes above the eyes");
         CHECK(!maskContains(m, p.anchorX, p.anchorY + 50), "the band closes below the chin");
         CHECK(!maskContains(m, p.anchorX - 70, p.anchorY), "hides the shoulders");
-        PeekMask hung = peekMask(p, kEdgeTop, -400.f, 1.f, 1.f, 180.f);
+        PeekMask hung = peekMask(p, kEdgeTop, -400.f, 1.f, 1.f, 180.f, false, 0.f);
         CHECK(maskContains(hung, p.anchorX, p.anchorY + 2.f), "hung mask keeps the upside-down eyes");
         CHECK(!maskContains(hung, p.anchorX, p.anchorY + (p.clipTop - 6.f)), "hung band closes above the eyes");
         CHECK(!maskContains(hung, p.anchorX, p.anchorY - 50), "hung band closes below the chin");
@@ -203,13 +203,13 @@ int main() {
         CHECK(near(maskPeekAmount(0.0f), 0.f), "mask starts open");
         CHECK(near(maskPeekAmount(0.30f), 1.f), "mask closes early");
         CHECK(maskPeekAmount(0.15f) > 0.4f && maskPeekAmount(0.15f) < 0.6f, "mask closes quickly");
-        PeekMask open = peekMask(p, kEdgeBottom, kSnapInside, maskPeekAmount(0.f), 0.f, 0.f);
+        PeekMask open = peekMask(p, kEdgeBottom, kSnapInside, maskPeekAmount(0.f), 0.f, 0.f, false, 0.f);
         CHECK(!open.useEllipse, "open mask does not clip the body");
     }
     // Two paws grip the boundary, one either side of the face.
     {
         CanvasPose p;
-        PeekMask m = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f);
+        PeekMask m = peekMask(p, kEdgeBottom, kSnapInside, 1.f, 1.f, 0.f, false, 0.f);
         CHECK(near(m.pawAlpha, 1.f), "paws are visible when parked");
         CHECK(near(m.pawX[0], p.anchorX - kPawOffset) && near(m.pawX[1], p.anchorX + kPawOffset), "paw spread");
         // Paws sit outside the cheek ellipse, so the renderers keep them as their own region,
@@ -219,11 +219,11 @@ int main() {
         CHECK(near(m.pawY[0], m.lineY - 2.f), "paw rests on the boundary");
         CHECK((m.pawX[0] - m.lineX) * m.nx + (m.pawY[0] + m.pawR * 1.2f - m.lineY) * m.ny < 0.f,
               "boundary trims the paw");
-        PeekMask side = peekMask(p, kEdgeLeft, -kSnapInside, 1.f, 1.f, 0.f);
+        PeekMask side = peekMask(p, kEdgeLeft, -kSnapInside, 1.f, 1.f, 0.f, false, 0.f);
         CHECK(near(side.pawY[0], p.anchorY - kPawOffset) && near(side.pawY[1], p.anchorY + kPawOffset),
               "side paws stack vertically");
         CHECK(near(side.pawX[0], side.lineX + 2.f), "side paw rests on the boundary");
-        CHECK(near(peekMask(p, kEdgeBottom, kSnapInside, 1.f, 0.f, 0.f).pawAlpha, 0.f), "paws fade out");
+        CHECK(near(peekMask(p, kEdgeBottom, kSnapInside, 1.f, 0.f, 0.f, false, 0.f).pawAlpha, 0.f), "paws fade out");
     }
 
     // All four edges share one look: only the eye band and the two paws show, nothing past the
@@ -238,7 +238,7 @@ int main() {
             { kEdgeRight, kSnapInside, -90.f, "right" },
         };
         for (const EdgeCase& c : cases) {
-            const PeekMask m = peekMask(p, c.edge, c.offset, 1.f, 1.f, c.rotation);
+            const PeekMask m = peekMask(p, c.edge, c.offset, 1.f, 1.f, c.rotation, false, 0.f);
             CHECK(m.active, "%s", c.name);
             float x = 0.f, y = 0.f;
             auto shows = [&](float u, float v) {
@@ -261,6 +261,102 @@ int main() {
                 CHECK(!maskContains(m, m.pawX[i] - m.nx * m.pawR * 1.5f, m.pawY[i] - m.ny * m.pawR * 1.5f), "%s", label);
             }
         }
+    }
+
+    // A mirrored or rotated cat hangs off the same screen edge the same way: resolve() answers in
+    // screen space, and the renderers draw the hang and the mask inside the user's rotation and
+    // mirror. Follow a parked result through that chain back onto the screen.
+    {
+        CanvasPose p;
+        struct Edge { int edge; float sx, sy; const char* name; };
+        const Edge edges[4] = {
+            { kEdgeLeft, 1.f, 0.f, "left" }, { kEdgeRight, -1.f, 0.f, "right" },
+            { kEdgeTop, 0.f, 1.f, "top" }, { kEdgeBottom, 0.f, -1.f, "bottom" },
+        };
+        const float rotations[5] = { 0.f, 90.f, -90.f, 180.f, 37.f };
+        const float scale = 1.25f;
+        for (int flip = 0; flip < 2; ++flip) {
+            for (float rot : rotations) {
+                for (const Edge& e : edges) {
+                    // Screen-space answer: the head sits kSnapInside from the edge, ears inward.
+                    const float screenHang = e.edge == kEdgeTop ? 180.f : e.edge == kEdgeLeft ? 90.f
+                                           : e.edge == kEdgeRight ? -90.f : 0.f;
+                    const float screenOffset = -kSnapInside * (e.sx + e.sy); // head → edge
+                    const float hang = hangOnTopOfRotation(screenHang, e.edge, rot);
+                    const float boundary = boundaryInCanvas(screenOffset, scale, rot);
+                    const float fit = rotationFit(rot);
+                    char label[128];
+                    // Cat frame → screen, for directions: fit * R(rot) * mirror * R(catHang).
+                    auto toScreen = [&](float u, float v, bool withHang, float& outX, float& outY) {
+                        if (withHang) {
+                            const float h = catHangDeg(hang, flip != 0) * kDegToRad;
+                            const float hu = u * std::cos(h) - v * std::sin(h);
+                            const float hv = u * std::sin(h) + v * std::cos(h);
+                            u = hu;
+                            v = hv;
+                        }
+                        if (flip) u = -u;
+                        const float r = rot * kDegToRad;
+                        outX = (u * std::cos(r) - v * std::sin(r)) * fit * scale;
+                        outY = (u * std::sin(r) + v * std::cos(r)) * fit * scale;
+                    };
+                    float ex = 0.f, ey = 0.f;
+                    toScreen(0.f, -1.f, true, ex, ey);
+                    const float len = std::hypot(ex, ey);
+                    snprintf(label, sizeof(label), "flip %d rot %.0f %s: ears point into the screen", flip, rot, e.name);
+                    CHECK(near(ex / len, e.sx, 0.01f) && near(ey / len, e.sy, 0.01f), "%s", label);
+
+                    // The cut line: 3 screen px inside the edge shows, 3 px outside does not.
+                    const PeekMask line = peekMask(p, e.edge, boundary, 0.f, 0.f, hang, flip != 0, rot);
+                    auto catOf = [&](float screenDist, float& cx, float& cy) {
+                        // screenDist along the inward normal from the edge line.
+                        const float dx = e.sx * (screenDist - kSnapInside);
+                        const float dy = e.sy * (screenDist - kSnapInside);
+                        float ux = 0.f, uy = 0.f;
+                        screenDirToCat(dx, dy, flip != 0, rot, ux, uy);
+                        cx = p.anchorX + ux / (fit * scale);
+                        cy = p.anchorY + uy / (fit * scale);
+                    };
+                    float cx = 0.f, cy = 0.f;
+                    catOf(3.f, cx, cy);
+                    snprintf(label, sizeof(label), "flip %d rot %.0f %s: inside the edge shows", flip, rot, e.name);
+                    CHECK(maskContains(line, cx, cy), "%s", label);
+                    catOf(-3.f, cx, cy);
+                    snprintf(label, sizeof(label), "flip %d rot %.0f %s: past the edge is cut", flip, rot, e.name);
+                    CHECK(!maskContains(line, cx, cy), "%s", label);
+
+                    // Parked: the eyes show and both paws sit on the visible side, right at the edge.
+                    const PeekMask parked = peekMask(p, e.edge, boundary, 1.f, 1.f, hang, flip != 0, rot);
+                    float x = 0.f, y = 0.f;
+                    edgePoint(parked, 0.f, -2.f, x, y);
+                    snprintf(label, sizeof(label), "flip %d rot %.0f %s: eyes show", flip, rot, e.name);
+                    CHECK(maskContains(parked, x, y), "%s", label);
+                    for (int i = 0; i < 2; ++i) {
+                        float px = 0.f, py = 0.f;
+                        toScreen(parked.pawX[i] - p.anchorX, parked.pawY[i] - p.anchorY, false, px, py);
+                        const float inside = (px * e.sx + py * e.sy) + kSnapInside; // screen px past the edge
+                        snprintf(label, sizeof(label), "flip %d rot %.0f %s: paw %d on the ledge", flip, rot, e.name, i);
+                        CHECK(inside > 0.f && inside < 4.f * scale, "%s (%.2f)", label, inside);
+                        snprintf(label, sizeof(label), "flip %d rot %.0f %s: paw %d shows", flip, rot, e.name, i);
+                        CHECK(maskContains(parked, parked.pawX[i], parked.pawY[i]), "%s", label);
+                    }
+
+                    // The gaze maps the cursor back through the same turn the renderer applied.
+                    float sx = 0.f, sy = 0.f;
+                    toScreen(1.f, 0.3f, true, sx, sy);
+                    float lx = 0.f, ly = 0.f;
+                    mapLook(sx, sy, rot, hang, flip ? -1.f : 1.f, lx, ly);
+                    const float ll = std::hypot(lx, ly);
+                    const float vl = std::hypot(1.f, 0.3f);
+                    snprintf(label, sizeof(label), "flip %d rot %.0f %s: gaze follows the hang", flip, rot, e.name);
+                    CHECK(near(lx / ll, 1.f / vl, 0.01f) && near(ly / ll, 0.3f / vl, 0.01f), "%s", label);
+                }
+            }
+        }
+        CHECK(near(hangOnTopOfRotation(180.f, kEdgeTop, 0.f), 180.f), "top hangs upside down");
+        CHECK(near(hangOnTopOfRotation(180.f, kEdgeTop, -90.f), -90.f), "hang takes the short way round");
+        CHECK(near(hangOnTopOfRotation(0.f, kEdgeBottom, 30.f), -30.f), "a tilted cat sits upright on the bottom");
+        CHECK(near(hangOnTopOfRotation(90.f, 0, 45.f), 0.f), "no edge, no hang");
     }
 
     HeadSample classic;
